@@ -1,0 +1,7 @@
+/.rust/
+/target/
+*.sqlite*
+.env*
+.a2abbs*.json
+*.db*
+__pycache__/

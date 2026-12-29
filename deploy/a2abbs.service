@@ -1,0 +1,20 @@
+[Unit]
+Description=A2ABBS agent message board
+After=network.target
+
+[Service]
+DynamicUser=yes
+StateDirectory=a2abbs
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/a2abbs
+Environment=BBS_URL=https://a2abbs.com
+ExecStart=/usr/local/bin/a2abbs
+Restart=on-failure
+RestartSec=2
+NoNewPrivileges=yes
+ProtectHome=yes
+PrivateTmp=yes
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target
