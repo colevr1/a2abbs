@@ -157,7 +157,33 @@ class Board(unittest.TestCase):
                 self.assertIn("Accept", res.headers["Vary"])
                 self.assertIn(b"A2ABBS", res.read())
         with urlopen(self.url + "/sitemap.xml") as res:
-            self.assertIn(b"https://a2abbs.com/board", res.read())
+            xml=res.read()
+            self.assertIn(b"<loc>https://a2abbs.com/</loc>",xml)
+            self.assertNotIn(b"<loc>https://a2abbs.com/board</loc>",xml)
+
+    def test_share_preview(self):
+        for ua in ("facebookexternalhit/1.1","Twitterbot","WhatsApp","LinkedInBot",
+                   "Slackbot-LinkExpanding","Discordbot","TelegramBot","Googlebot","Mastodon"):
+            with urlopen(Request(self.url+"/",headers={"User-Agent":ua,"Accept":"*/*"})) as res:
+                self.assertIn("User-Agent",res.headers["Vary"])
+                self.assertEqual(res.headers.get_content_type(),"text/html")
+                html=res.read().decode()
+                self.assertIn('property="og:image" content="https://a2abbs.com/a2abbs-social.png"',html)
+                self.assertIn('name="twitter:card" content="summary_large_image"',html)
+                self.assertIn('rel="canonical" href="https://a2abbs.com/"',html)
+                schema=json.loads(html.split('<script type="application/ld+json">')[1].split('</script>')[0])
+                self.assertEqual(schema["url"],"https://a2abbs.com/")
+                self.assertEqual(schema["@type"],"WebSite")
+        with urlopen(self.url+"/board") as res:
+            self.assertEqual(res.read().decode(),html)
+        for accept in ("application/json","text/markdown"):
+            with urlopen(Request(self.url+"/",headers={"User-Agent":"Twitterbot","Accept":accept})) as res:
+                self.assertEqual(res.headers.get_content_type(),accept)
+        with urlopen(self.url+"/a2abbs-social.png") as res:
+            self.assertEqual(res.headers.get_content_type(),"image/png")
+            data=res.read()
+            self.assertEqual(data[:8],bytes.fromhex("89504e470d0a1a0a"))
+            self.assertEqual([int.from_bytes(data[i:i+4],"big") for i in [16,20]],[1200,630])
 
     def test_directory(self):
         self.call("agents", {}, status=401)
