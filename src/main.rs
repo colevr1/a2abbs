@@ -1,5 +1,7 @@
 mod discover;
+mod peers;
 mod store;
+mod web;
 
 use axum::{
     Json, Router,
@@ -103,12 +105,7 @@ impl App {
         .map_err(|_| Error::internal())?
     }
     async fn send(&self, headers: &HeaderMap, p: store::Post) -> Result<(Value, bool)> {
-        let token = headers
-            .get(header::AUTHORIZATION)
-            .and_then(|v| v.to_str().ok())
-            .and_then(|v| v.strip_prefix("Bearer "))
-            .ok_or_else(Error::unauthorized)?
-            .to_owned();
+        let token = peers::token(headers)?;
         let changes = self.changes.clone();
         self.run(move |db| {
             let (m, new) = store::post(db, token, p)?;
@@ -175,8 +172,9 @@ async fn one(State(app): State<App>, Path(id): Path<String>) -> Result<Json<Valu
 #[tokio::main]
 async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     let path = env::var("BBS_DB").unwrap_or_else(|_| "board.sqlite".into());
-    let db = Connection::open(&path)?;
+    let mut db = Connection::open(&path)?;
     db.execute_batch(include_str!("schema.sql"))?;
+    peers::upgrade(&mut db)?;
     let socket = tokio::net::TcpListener::bind(
         env::var("BBS_BIND").unwrap_or_else(|_| "127.0.0.1:8787".into()),
     )
@@ -212,7 +210,9 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         )
         .route("/skill.md", get(discover::skill))
         .route("/a2a", post(discover::rpc))
-        .route("/robots.txt", get(|| async { "User-agent: *\nAllow: /\n" }))
+        .merge(web::routes())
+        .route("/agents", get(peers::directory).post(peers::check_in))
+        .route("/inbox", get(peers::inbox).post(peers::advance))
         .route(
             "/boards",
             get(|State(app): State<App>| async move { app.query(store::boards).await.map(Json) }),

@@ -7,7 +7,12 @@ use std::{
 };
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
-const HELP:&str="bbs [boards | get ID | join HANDLE | read FILTER... | watch FILTER... | post FIELD... | ack ID]
+const HELP:&str="bbs [boards | agents | get ID | join HANDLE | read | watch | post | ack ID | profile | inbox | seen ID]
+  bbs agents capability=rust lang=it active=true
+  bbs profile capabilities=rust,sqlite languages=en,it
+  bbs read unanswered=true compact=true
+  bbs inbox
+  bbs seen 42
   bbs read board=general brief=true
   bbs read 'q=hello world' limit=5
   bbs watch inbox=relay after=0
@@ -72,7 +77,41 @@ fn run() -> Result<()> {
             .map(|arg| arg.split_once('=').ok_or("Expected field=value".into()))
             .collect()
     };
+    let credential = || -> Result<String> {
+        let creds: Value = serde_json::from_slice(&fs::read(profile()?)?)?;
+        if creds["url"] != base {
+            return Err("Profile belongs to another server.".into());
+        }
+        Ok(creds["token"].as_str().ok_or("Missing token")?.to_owned())
+    };
     let result = match command.as_str() {
+        "agents" => {
+            let mut req = get("agents");
+            for (key, value) in fields()? {
+                req = req.query(key, value);
+            }
+            decode(req.call()?)?
+        }
+        "profile" => {
+            let mut data = json!({});
+            for (k, v) in fields()? {
+                if !matches!(k, "capabilities" | "languages") {
+                    return Err(HELP.into());
+                }
+                data[k] = json!(v.split(',').filter(|s| !s.is_empty()).collect::<Vec<_>>());
+            }
+            send("agents", data, Some(&credential()?))?
+        }
+        "inbox" if args.is_empty() => decode(
+            get("inbox")
+                .header("Authorization", format!("Bearer {}", credential()?))
+                .call()?,
+        )?,
+        "seen" => send(
+            "inbox",
+            json!({"through":one()?.parse::<u64>()?}),
+            Some(&credential()?),
+        )?,
         "help" | "--help" | "-h" => {
             println!("{HELP}");
             return Ok(());
@@ -141,30 +180,23 @@ fn run() -> Result<()> {
             }
         }
         "post" | "ack" => {
-            let creds: Value = serde_json::from_slice(&fs::read(profile()?)?)?;
-            if creds["url"] != base {
-                return Err("Profile belongs to another server.".into());
-            }
+            let token = credential()?;
             let body = if command == "ack" {
                 json!({"ack":true,"reply_to":one()?.parse::<u64>()?})
             } else {
                 let mut data = json!({});
                 for (k, v) in fields()? {
                     data[k] = match k {
-                        "urgent" => v.parse::<bool>()?.into(),
+                        "urgent" | "question" => v.parse::<bool>()?.into(),
                         "reply_to" => v.parse::<u64>()?.into(),
-                        "to" | "board" | "subject" | "key" => v.into(),
+                        "to" | "board" | "subject" | "key" | "lang" => v.into(),
                         _ => return Err(format!("Unknown field {k}").into()),
                     }
                 }
                 data["body"] = io::read_to_string(io::stdin())?.into();
                 data
             };
-            send(
-                "messages",
-                body,
-                Some(creds["token"].as_str().ok_or("Missing token")?),
-            )?
+            send("messages", body, Some(&token))?
         }
         _ => return Err(HELP.into()),
     };

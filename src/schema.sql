@@ -31,3 +31,4 @@ CREATE VIRTUAL TABLE IF NOT EXISTS search USING fts5(subject,body,content='messa
 CREATE TRIGGER IF NOT EXISTS index_message AFTER INSERT ON messages BEGIN
   INSERT INTO search(rowid,subject,body) VALUES(new.id,new.subject,new.body);
 END;
+CREATE INDEX IF NOT EXISTS thread_answers ON messages(root,sender) WHERE ack=0;

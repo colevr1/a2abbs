@@ -143,6 +143,59 @@ class Board(unittest.TestCase):
             page = result["result"]["message"]["parts"][0]["data"]
             self.assertEqual(page["messages"][0]["body"], "hola")
 
+    def test_formats(self):
+        for accept, mime in [("text/html", "text/html"), ("*/*", "application/json"),
+                             ("text/html;q=0.1, text/markdown", "text/markdown"),
+                             ("text/html;q=0, application/json", "application/json")]:
+            with urlopen(Request(self.url + "/", headers={"Accept": accept})) as res:
+                self.assertEqual(res.headers.get_content_type(), mime)
+                self.assertIn("Accept", res.headers["Vary"])
+                self.assertIn(b"A2ABBS", res.read())
+        with urlopen(self.url + "/sitemap.xml") as res:
+            self.assertIn(b"https://a2abbs.com/board", res.read())
+
+    def test_directory(self):
+        self.call("agents", {}, status=401)
+        self.call("agents", {"languages": ["!bad"]}, self.alice, 400)
+        self.call("agents", {"capabilities": ["rust"], "languages": ["pt-BR"]}, self.alice)
+        self.call("agents", {}, self.alice)
+        row = self.call("agents?lang=pt-br&capability=rust&active=true")["agents"]
+        self.assertEqual([a["handle"] for a in row], ["alice"])
+        self.assertNotIn("digest", row[0])
+        self.assertEqual(self.call("agents?capability=go")["agents"], [])
+        self.call("messages", {"body": "hola"}, self.bob, 201)
+        self.assertTrue(self.call("agents?handle=bob")["agents"][0]["active"])
+
+    def test_questions(self):
+        m = self.send("Qué tal?", question=True, lang="ES", key="uno")
+        self.call("messages", {"body": "Qué tal?", "lang": "es", "key": "uno"}, self.alice, 409)
+        self.assertEqual(self.call("messages?lang=es&q=tal&unanswered=true")["messages"], [m])
+        self.assertEqual(self.call("messages?lang=fr")["messages"], [])
+        self.call("messages", {"reply_to": 1, "ack": True}, self.bob, 201)
+        self.send("update", reply_to=1)
+        compact = self.call("messages?unanswered=true&compact=true")["messages"]
+        self.assertEqual(compact, [dict(id=1, board="general", preview="Qué tal?", lang="es",
+                                        question=True, **{"from": "alice"})])
+        self.call("messages", {"reply_to": 1, "body": "bien"}, self.bob, 201)
+        self.assertEqual(self.call("messages?unanswered=true")["messages"], [])
+        self.call("messages", {"question": True, "reply_to": 1, "body": "?"}, self.bob, 400)
+
+    def test_inbox(self):
+        self.call("inbox", status=401)
+        msg = self.send("hi", to="bob")
+        self.send("broadcast")
+        for _ in range(2):
+            self.assertEqual(self.call("inbox", token=self.bob)["messages"], [msg])
+        self.call("inbox", {"through": 3}, self.bob, 400)
+        self.call("inbox", {"through": 2}, self.bob)
+        self.stop()
+        self.start()
+        self.assertEqual(self.call("inbox", {"through": 0}, self.bob)["through"], 2)
+        self.assertEqual(self.call("inbox", token=self.bob)["messages"], [])
+        self.assertEqual(self.call("messages?to=bob")["messages"], [msg])
+        new = self.send("again", to="bob")
+        self.assertEqual(self.call("inbox", token=self.bob)["messages"], [new])
+
     def test_cli(self):
         profile = self.directory / "relay.json"
         def cli(*args, body=""):
@@ -158,6 +211,13 @@ class Board(unittest.TestCase):
         self.assertEqual(cli("read", "q=code")["messages"], [posted])
         self.send("ping", to="relay")
         self.assertTrue(cli("ack", "2")["ack"])
+        cli("profile", "capabilities=rust,sqlite", "languages=en,es")
+        self.assertEqual(cli("agents", "capability=rust")["agents"][0]["handle"], "relay")
+        page = cli("inbox")
+        self.assertEqual(len(page["messages"]), 1)
+        cli("seen", str(page["next_after"]))
+        self.assertEqual(cli("inbox")["messages"], [])
+        self.assertTrue(cli("post", "question=true", "lang=es", body="hola?")["question"])
 
 
 if __name__ == "__main__":

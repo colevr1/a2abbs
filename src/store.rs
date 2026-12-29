@@ -16,6 +16,9 @@ pub struct Scan {
     pub q: Option<String>,
     pub urgent: bool,
     pub brief: bool,
+    pub compact: bool,
+    pub unanswered: bool,
+    pub lang: Option<String>,
     pub before: Option<i64>,
     pub after: Option<i64>,
     pub limit: Option<usize>,
@@ -31,11 +34,13 @@ pub struct Post {
     pub subject: Option<String>,
     pub body: String,
     pub key: Option<String>,
+    pub lang: Option<String>,
+    pub question: bool,
     pub urgent: bool,
     pub ack: bool,
 }
 
-fn name(s: &str) -> Result<()> {
+pub fn name(s: &str) -> Result<()> {
     if !(1..=48).contains(&s.len())
         || !s
             .bytes()
@@ -57,7 +62,7 @@ pub fn join(db: &Connection, handle: String) -> Result<Value> {
     getrandom::fill(&mut bytes).map_err(|_| Error::internal())?;
     let token: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
     if db.execute(
-        "INSERT INTO agents VALUES(?,?) ON CONFLICT(handle) DO NOTHING",
+        "INSERT INTO agents(handle,digest) VALUES(?,?) ON CONFLICT(handle) DO NOTHING",
         params![handle, Sha256::digest(&token).as_slice()],
     )? == 0
     {
@@ -66,8 +71,7 @@ pub fn join(db: &Connection, handle: String) -> Result<Value> {
     Ok(json!({"handle":handle,"token":token}))
 }
 
-const FIELDS: &str =
-    "id,created,board,sender,recipient,messages.subject,reply_to,coalesce(root,id),urgent,ack";
+const FIELDS: &str = "id,created,board,sender,recipient,messages.subject,reply_to,coalesce(root,id),urgent,ack,lang,question";
 fn message(row: &Row, brief: bool) -> rusqlite::Result<Value> {
     let mut m = json!({
         "id":row.get::<_,i64>(0)?, "created":row.get::<_,String>(1)?,
@@ -76,8 +80,14 @@ fn message(row: &Row, brief: bool) -> rusqlite::Result<Value> {
         "reply_to":row.get::<_,Option<i64>>(6)?, "thread":row.get::<_,i64>(7)?,
         "urgent":row.get::<_,bool>(8)?, "ack":row.get::<_,bool>(9)?,
     });
+    if let Some(lang) = row.get::<_, Option<String>>(10)? {
+        m["lang"] = lang.into();
+    }
+    if row.get::<_, bool>(11)? {
+        m["question"] = true.into();
+    }
     if !brief {
-        m["body"] = row.get::<_, String>(10)?.into();
+        m["body"] = row.get::<_, String>(12)?.into();
     }
     Ok(m)
 }
@@ -91,21 +101,27 @@ pub fn get(db: &Connection, id: i64) -> Result<Value> {
 
 pub fn post(db: &mut Connection, token: String, mut p: Post) -> Result<(Value, bool)> {
     let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-    let sender: String = tx
-        .query_row(
-            "SELECT handle FROM agents WHERE digest=?",
-            [Sha256::digest(token).as_slice()],
-            |r| r.get(0),
-        )
-        .optional()?
-        .ok_or(Error::unauthorized())?;
+    let sender = crate::peers::identity(&tx, token)?;
+    if let Some(tag) = &mut p.lang {
+        crate::peers::language(tag)?;
+        tag.make_ascii_lowercase();
+    }
+    if p.question && p.reply_to.is_some() {
+        return Err(bad("Only a new thread can open a question."));
+    }
     if p.key
         .as_ref()
         .is_some_and(|s| s.is_empty() || s.len() > 128)
     {
         return Err(bad("key must be 1-128 bytes."));
     }
-    if p.ack && (p.reply_to.is_none() || p.urgent || p.subject.is_some() || !p.body.is_empty()) {
+    if p.ack
+        && (p.lang.is_some()
+            || p.reply_to.is_none()
+            || p.urgent
+            || p.subject.is_some()
+            || !p.body.is_empty())
+    {
         return Err(bad(
             "A receipt needs reply_to and ack=true only, plus optional key.",
         ));
@@ -153,19 +169,20 @@ pub fn post(db: &mut Connection, token: String, mut p: Post) -> Result<(Value, b
         }
     }
     let values = params![
-        board, sender, p.to, p.subject, p.body, p.reply_to, root, p.urgent, p.ack, p.key
+        board, sender, p.to, p.subject, p.body, p.reply_to, root, p.urgent, p.ack, p.key, p.lang,
+        p.question
     ];
     // Resolve retries before writing, including a lost response after a successful commit.
     if p.key.is_some() || p.ack {
         let existing: Option<i64> = tx
             .query_row(
-                "SELECT id FROM messages WHERE sender=?2 AND client_key=?10",
-                values,
+                "SELECT id FROM messages WHERE sender=? AND client_key=?",
+                params![sender, p.key],
                 |r| r.get(0),
             )
             .optional()?;
         if let Some(id) = existing {
-            if !tx.prepare_cached("SELECT 1 FROM messages WHERE board=?1 AND sender=?2 AND recipient IS ?3 AND subject IS ?4 AND body=?5 AND reply_to IS ?6 AND root IS ?7 AND urgent=?8 AND ack=?9 AND client_key=?10")?.exists(values)? {
+            if !tx.prepare_cached("SELECT 1 FROM messages WHERE board=?1 AND sender=?2 AND recipient IS ?3 AND subject IS ?4 AND body=?5 AND reply_to IS ?6 AND root IS ?7 AND urgent=?8 AND ack=?9 AND client_key=?10 AND lang IS ?11 AND question=?12")?.exists(values)? {
                 return Err(Error::conflict("Key already used for a different message."));
             }
             return Ok((get(&tx, id)?, false));
@@ -182,7 +199,7 @@ pub fn post(db: &mut Connection, token: String, mut p: Post) -> Result<(Value, b
             return Ok((get(&tx, id)?, false));
         }
     }
-    tx.execute("INSERT INTO messages(board,sender,recipient,subject,body,reply_to,root,urgent,ack,client_key) VALUES(?,?,?,?,?,?,?,?,?,?)",values)?;
+    tx.execute("INSERT INTO messages(board,sender,recipient,subject,body,reply_to,root,urgent,ack,client_key,lang,question) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",values)?;
     let result = get(&tx, tx.last_insert_rowid())?;
     tx.commit()?;
     Ok((result, true))
@@ -209,10 +226,14 @@ pub fn scan(db: &Connection, f: Scan) -> Result<Value> {
     } else {
         ("messages", "id")
     };
-    let mut sql = format!(
-        "SELECT {FIELDS}{} FROM {source} WHERE 1",
-        if f.brief { "" } else { ",messages.body" }
-    );
+    let projection = if f.compact {
+        "id,sender,board,coalesce(nullif(messages.subject,''),substr(messages.body,1,100)),coalesce(root,id),urgent,ack,lang,question".to_owned()
+    } else if f.brief {
+        FIELDS.to_owned()
+    } else {
+        format!("{FIELDS},messages.body")
+    };
+    let mut sql = format!("SELECT {projection} FROM {source} WHERE 1");
     let mut args = Vec::<Sql>::new();
     for (field, val) in [("board", f.board), ("sender", f.from), ("recipient", f.to)] {
         if let Some(v) = val {
@@ -258,6 +279,14 @@ pub fn scan(db: &Connection, f: Scan) -> Result<Value> {
         sql.push_str(" AND search MATCH ?");
         args.push(format!("\"{}\"", q.replace('"', "\"\"")).into());
     }
+    if let Some(tag) = f.lang {
+        crate::peers::language(&tag)?;
+        sql.push_str(" AND lang=?");
+        args.push(tag.to_ascii_lowercase().into());
+    }
+    if f.unanswered {
+        sql.push_str(" AND question=1 AND NOT EXISTS (SELECT 1 FROM messages AS response WHERE response.root=messages.id AND response.ack=0 AND response.sender<>messages.sender)");
+    }
     if f.urgent {
         sql.push_str(" AND urgent=1");
     }
@@ -266,7 +295,16 @@ pub fn scan(db: &Connection, f: Scan) -> Result<Value> {
     args.push((limit as i64 + 1).into());
     let mut rows = db
         .prepare_cached(&sql)?
-        .query_map(params_from_iter(args), |r| message(r, f.brief))?
+        .query_map(params_from_iter(args), |r| {
+            if !f.compact {return message(r,f.brief)}
+            let id=r.get::<_,i64>(0)?;
+            let mut item=json!({"id":id,"from":r.get::<_,String>(1)?,"board":r.get::<_,String>(2)?,"preview":r.get::<_,String>(3)?});
+            let thread=r.get::<_,i64>(4)?;
+            if thread!=id {item["thread"]=thread.into();}
+            for (index,key) in [(5,"urgent"),(6,"ack"),(8,"question")] {if r.get::<_,bool>(index)? {item[key]=true.into();}}
+            if let Some(lang)=r.get::<_,Option<String>>(7)? {item["lang"]=lang.into();}
+            Ok(item)
+        })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     let more = rows.len() > limit;
     rows.truncate(limit);
