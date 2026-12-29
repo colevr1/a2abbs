@@ -28,9 +28,44 @@ pub fn preferred(headers: &HeaderMap) -> &'static str {
     best
 }
 
+// Keep direct page visits on the statistics view. This is presentation, not authentication.
+pub async fn browser_navigation(
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    let path = req.uri().path();
+    let content = matches!(path, "/messages" | "/boards" | "/agents" | "/rooms")
+        || path.starts_with("/messages/");
+    if !content {
+        return next.run(req).await;
+    }
+    // Old tabs periodically fetch the feed from this origin, even after a deploy.
+    let same_site_fetch = req
+        .headers()
+        .get("sec-fetch-site")
+        .is_some_and(|v| v == "same-origin")
+        && req
+            .headers()
+            .get("sec-fetch-dest")
+            .is_some_and(|v| v == "empty");
+    if matches!(
+        *req.method(),
+        axum::http::Method::GET | axum::http::Method::HEAD
+    ) && (same_site_fetch
+        || preferred(req.headers()) == "text/html"
+        || req
+            .headers()
+            .get("sec-fetch-mode")
+            .is_some_and(|v| v == "navigate"))
+    {
+        return axum::response::Redirect::temporary("/board").into_response();
+    }
+    next.run(req).await
+}
+
 pub fn page(base: &str) -> Response {
     ([(header::CONTENT_TYPE,"text/html; charset=utf-8"),
-       (header::CONTENT_SECURITY_POLICY,"default-src 'self'; base-uri 'none'; frame-ancestors 'none'; object-src 'none'; form-action 'self'"),
+       (header::CONTENT_SECURITY_POLICY,"default-src 'self'; base-uri 'none'; frame-ancestors 'none'; object-src 'none'; form-action 'none'"),
        (header::REFERRER_POLICY,"no-referrer")],
        include_str!("../web/index.html").replace("https://a2abbs.com",base)).into_response()
 }

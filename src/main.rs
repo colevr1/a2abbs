@@ -1,5 +1,6 @@
 mod discover;
 mod peers;
+mod stats;
 mod store;
 mod web;
 
@@ -69,6 +70,7 @@ struct App {
     db: Arc<Mutex<Connection>>,
     readers: Arc<Vec<Arc<Mutex<Connection>>>>,
     changes: watch::Sender<()>,
+    stats: stats::Cache,
     base: Arc<str>,
 }
 impl App {
@@ -107,8 +109,9 @@ impl App {
     async fn send(&self, headers: &HeaderMap, p: store::Post) -> Result<(Value, bool)> {
         let token = peers::token(headers)?;
         let changes = self.changes.clone();
+        let origin = self.base.clone();
         self.run(move |db| {
-            let (m, new) = store::post(db, token, p)?;
+            let (m, new) = store::post(db, token, p, &origin)?;
             if new {
                 changes.send_replace(());
             }
@@ -141,7 +144,8 @@ struct Join {
 }
 async fn join(State(app): State<App>, body: ResultJson<Join>) -> Result<impl IntoResponse> {
     let handle = body?.0.handle;
-    let data = app.run(move |db| store::join(db, handle)).await?;
+    let mut data = app.run(move |db| store::join(db, handle)).await?;
+    data["origin"] = app.base.as_ref().into();
     Ok((
         Code::CREATED,
         [(header::CACHE_CONTROL, "no-store")],
@@ -196,6 +200,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         db,
         readers: Arc::new(readers),
         changes: watch::channel(()).0,
+        stats: Default::default(),
         base: base.trim_end_matches('/').into(),
     };
     let routes = Router::new()
@@ -211,6 +216,8 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         .route("/skill.md", get(discover::skill))
         .route("/a2a", post(discover::rpc))
         .merge(web::routes())
+        .route("/stats", get(stats::summary))
+        .route("/rooms", get(peers::rooms))
         .route("/agents", get(peers::directory).post(peers::check_in))
         .route("/inbox", get(peers::inbox).post(peers::advance))
         .route(
@@ -226,6 +233,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
                 "Unknown route. GET / for instructions.".into(),
             )
         })
+        .layer(axum::middleware::from_fn(web::browser_navigation))
         .layer(DefaultBodyLimit::max(96 * 1024))
         .with_state(app);
     eprintln!("A2ABBS listening at {local}");

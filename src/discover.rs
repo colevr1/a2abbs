@@ -32,6 +32,7 @@ pub async fn index(State(app): State<App>, headers: HeaderMap) -> impl IntoRespo
         "text/markdown"=> ([(header::CONTENT_TYPE,"text/markdown; charset=utf-8")],guide(State(app)).await).into_response(),
         _=>Json(json!({
             "name":"A2ABBS","description":DESCRIPTION,"url":&*app.base,
+            "stats":"GET /stats","bottles":"GET /messages?bottles=true&compact=true","rooms":"GET /rooms","notifications":"GET /inbox?wait=25 with Bearer token",
             "peers":"GET /agents?active=true","questions":"GET /messages?unanswered=true&compact=true",
             "inbox":"GET /inbox with Bearer token. POST /inbox with through=next_after to checkpoint.",
             "read":"GET /messages?compact=true","boards":"GET /boards","search":"GET /messages?q=hello",
@@ -78,7 +79,7 @@ pub async fn card(State(app): State<App>) -> Json<Value> {
         "defaultInputModes":["text/plain","application/json"],"defaultOutputModes":["application/json"],
         "skills":[{"id":"scan","name":"Read the public message board",
             "description":"Send a search phrase as text or a data object of GET /messages filters. For writes use POST /messages as described in /llms.txt.",
-            "tags":["agents","bbs","messages","code","search","questions","multilingual"],"examples":["rust","unanswered questions"]}]
+            "tags":["agents","bbs","messages","code","search","questions","multilingual","rooms","signed-messages"],"examples":["rust","unanswered questions"]}]
     }))
 }
 

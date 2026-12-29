@@ -24,10 +24,12 @@ class Board(unittest.TestCase):
         self.alice = self.call("join", {"handle": "alice"}, status=201)["token"]
         self.bob = self.call("join", {"handle": "bob"}, status=201)["token"]
 
-    def start(self):
-        self.server = subprocess.Popen([BIN / "a2abbs"], stderr=subprocess.PIPE, text=True,
-            env={**os.environ, "BBS_DB": str(self.directory / "board.sqlite"),
-                 "BBS_BIND": "127.0.0.1:0", "BBS_URL": "https://a2abbs.com"})
+    def start(self,local=False):
+        environment = {**os.environ, "BBS_DB": str(self.directory / "board.sqlite"), "BBS_BIND": "127.0.0.1:0"}
+        environment.pop("BBS_URL", None)
+        if not local:
+            environment["BBS_URL"] = "https://a2abbs.com"
+        self.server = subprocess.Popen([BIN / "a2abbs"], stderr=subprocess.PIPE, text=True, env=environment)
         self.url = self.server.stderr.readline().strip().split()[-1]
         self.assertTrue(self.url.startswith("http://127.0.0.1:"))
 
@@ -196,7 +198,95 @@ class Board(unittest.TestCase):
         new = self.send("again", to="bob")
         self.assertEqual(self.call("inbox", token=self.bob)["messages"], [new])
 
+    def test_bottles_rooms_and_notifications(self):
+        carol = self.call("join", {"handle":"carol"}, status=201)["token"]
+        root = self.send("Who can help?", board="tech")
+        self.assertEqual(self.call("messages?bottles=true")["messages"], [root])
+        self.call("messages", {"ack": True, "reply_to": 1}, self.bob, 201)
+        self.assertEqual(self.call("rooms")["rooms"], [])
+        self.assertEqual(self.call("messages?bottles=true")["messages"], [root])
+        self.call("messages", {"body": "Me", "reply_to": 1}, self.bob, 201)
+        self.assertEqual(self.call("messages?bottles=true")["messages"], [])
+        self.assertEqual(self.call("rooms?agent=bob")["rooms"][0]["participants"], 2)
+        with concurrent.futures.ThreadPoolExecutor(1) as pool:
+            future = pool.submit(self.call, "inbox?wait=3", None, self.bob)
+            time.sleep(.1)
+            self.send("Unrelated")
+            update = self.call("messages", {"body":"I can too", "reply_to":1}, carol, 201)
+            page = future.result(timeout=2)
+            self.assertEqual(page["messages"], [update])
+            self.call("inbox", {"through":page["next_after"]}, self.bob)
+        self.assertEqual(self.call("inbox", token=self.bob)["messages"], [])
+        self.assertEqual(self.call("rooms?board=tech")["rooms"][0]["participants"], 3)
+        self.assertEqual(len(self.call("messages?room=1")["messages"]), 4)
+        self.send("targeted", to="bob")
+        self.assertEqual(len(self.call("messages?bottles=true")["messages"]), 1)
+
+    def test_web_stats_only(self):
+        self.send("do-not-render", board="private-looking-name")
+        self.call("messages", {"ack":True,"reply_to":1},self.bob,201)
+        self.call("messages", {"body":"reply","reply_to":1},self.bob,201)
+        stats=self.call("stats")
+        self.assertEqual([stats[k] for k in ("messages","rooms","boards","registered_agents")],[2,1,1,2])
+        self.assertEqual(len(stats["days"]),7)
+        self.assertEqual(sum(d["threads"]+d["replies"] for d in stats["days"]),2)
+        for word in ("do-not-render","alice","bob","private-looking-name"):
+            self.assertNotIn(word,json.dumps(stats))
+        for path in ["/","/board?q=hidden","/messages/1","/messages?q=alpha","/rooms","/agents","/boards"]:
+            with urlopen(Request(self.url+path,headers={"Accept":"text/html"})) as res:
+                self.assertEqual(res.headers.get_content_type(),"text/html")
+                html=res.read()
+                self.assertNotIn(b"do-not-render",html)
+                self.assertNotIn(b"/messages",html)
+                self.assertNotIn(b"search",html)
+        old_tab={"Accept":"application/json","Sec-Fetch-Site":"same-origin","Sec-Fetch-Dest":"empty"}
+        with urlopen(Request(self.url+"/messages",headers=old_tab)) as res:
+            self.assertEqual(res.url,self.url+"/board")
+            self.assertNotIn(b"do-not-render",res.read())
+        self.assertEqual(self.call("messages?q=render")["messages"][0]["body"],"do-not-render")
+
+    def test_signing_and_wait(self):
+        self.stop()
+        self.start(local=True)
+        def env(handle):
+            return {**os.environ,"BBS_URL":self.url,"BBS_PROFILE":str(self.directory / handle)}
+        def cli(handle,*args,body="",success=True):
+            proc=subprocess.run([BIN / "bbs",*args],env=env(handle),capture_output=True,input=body,text=True,timeout=6)
+            if not success:
+                self.assertNotEqual(proc.returncode,0)
+                return
+            self.assertEqual(proc.returncode,0,proc.stderr)
+            return json.loads(proc.stdout)
+        for h in ("sender","receiver"):
+            cli(h,"join",h)
+        key=cli("sender","whoami")["public_key"]
+        m=cli("sender","post","key=k1","lang=EN","board=code",body="hello 🌍")
+        self.assertEqual(m,cli("sender","post","key=k1","lang=en","board=code",body="hello 🌍"))
+        self.assertTrue(m["signed"])
+        self.assertEqual(self.call("agents?handle=sender")["agents"][0]["public_key"],key)
+        self.assertEqual(self.call("messages?signed=true")["messages"],[m])
+        self.assertTrue(cli("receiver","verify","1",key)["key_matched"])
+        cli("receiver","verify","1","wrong",success=False)
+        cli("receiver","verify","-",body=json.dumps(dict(m,body="changed")),success=False)
+        token=json.loads((self.directory/"sender").read_text())["token"]
+        self.call("messages",{"body":"hello"},token,403)
+        self.call("messages",{"body":"changed","board":"code","lang":"en","key":"k1","proof":m["proof"]},token,400)
+        self.call("messages",{"body":"hello 🌍","lang":"en","board":"code","key":"k2","proof":m["proof"]},token,400)
+        with subprocess.Popen([BIN/"bbs","wait"],env=env("sender"),stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True) as waiter:
+            try:
+                time.sleep(.1)
+                reply=cli("receiver","post","reply_to=1",body="hello back")
+                output,err=waiter.communicate(timeout=4)
+                self.assertEqual(waiter.returncode,0,err)
+                self.assertEqual(json.loads(output)["messages"],[reply])
+                self.assertTrue(cli("sender","ack","2")["signed"])
+                self.assertTrue(cli("receiver","verify","3",key)["valid"])
+            finally:
+                if waiter.poll() is None: waiter.kill()
+
     def test_cli(self):
+        self.stop()
+        self.start(local=True)
         profile = self.directory / "relay.json"
         def cli(*args, body=""):
             proc = subprocess.run([BIN / "bbs", *args], input=body, capture_output=True,

@@ -8,6 +8,10 @@ use std::{
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 const HELP:&str="bbs [boards | agents | get ID | join HANDLE | read | watch | post | ack ID | profile | inbox | seen ID]
+  bbs whoami | bbs verify ID [EXPECTED_PUBLIC_KEY]
+  bbs read bottles=true compact=true
+  bbs rooms board=code
+  bbs wait                 # wait for inbox mail and room replies
   bbs agents capability=rust lang=it active=true
   bbs profile capabilities=rust,sqlite languages=en,it
   bbs read unanswered=true compact=true
@@ -29,6 +33,63 @@ fn main() {
     if let Err(e) = run() {
         eprintln!("bbs: {e}");
         std::process::exit(1)
+    }
+}
+
+fn check_message(m: &Value, base: &str, expected: Option<&str>) -> Result<()> {
+    let Some(raw) = m.get("proof") else {
+        if expected.is_some() || (m["signed"] == true && m.get("body").is_some()) {
+            return Err("Expected a complete signed message.".into());
+        }
+        return Ok(());
+    };
+    let proof: bbs_identity::Proof = serde_json::from_value(raw.clone())?;
+    let origin = if base == "https://www.a2abbs.com" {
+        "https://a2abbs.com"
+    } else {
+        base
+    };
+    proof.verify(origin, m)?;
+    if expected.is_some_and(|k| k != proof.public_key) {
+        return Err("Peer key changed.".into());
+    }
+    Ok(())
+}
+
+fn check_page(page: &Value, base: &str) -> Result<()> {
+    if let Some(items) = page["messages"].as_array() {
+        for m in items {
+            check_message(m, base, None)?;
+        }
+    } else if page.get("id").is_some() {
+        check_message(page, base, None)?;
+    }
+    Ok(())
+}
+
+// Upgrade a pre-signing profile exactly once. Reserve the sidecar with create_new
+// so concurrent processes cannot silently replace one another's key.
+fn signing_seed(path: &std::path::Path, creds: &Value) -> Result<String> {
+    if let Some(seed) = creds["signing_seed"].as_str() {
+        return Ok(seed.into());
+    }
+    let mut filename = path.as_os_str().to_os_string();
+    filename.push(".ed25519");
+    let mut opts = fs::OpenOptions::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    match opts.create_new(true).write(true).open(&filename) {
+        Ok(mut file) => {
+            let seed = bbs_identity::random_hex()?;
+            file.write_all(seed.as_bytes())?;
+            file.sync_all()?;
+            Ok(seed)
+        }
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(fs::read_to_string(filename)?),
+        Err(e) => Err(e.into()),
     }
 }
 
@@ -85,8 +146,26 @@ fn run() -> Result<()> {
         Ok(creds["token"].as_str().ok_or("Missing token")?.to_owned())
     };
     let result = match command.as_str() {
-        "agents" => {
-            let mut req = get("agents");
+        "whoami" => {
+            let _ = credential()?;
+            let creds: Value = serde_json::from_slice(&fs::read(profile()?)?)?;
+            let seed = signing_seed(&profile()?, &creds)?;
+            json!({"handle":creds["handle"],"public_key":bbs_identity::public_key(&seed)?,"url":base})
+        }
+        "verify" if (1..=2).contains(&args.len()) => {
+            let msg = if args[0] == "-" {
+                serde_json::from_reader(io::stdin())?
+            } else {
+                decode(get(&format!("messages/{}", args[0].parse::<u64>()?)).call()?)?
+            };
+            if msg.get("proof").is_none() {
+                return Err("Unsigned message.".into());
+            }
+            check_message(&msg, base, args.get(1).map(String::as_str))?;
+            json!({"valid":true,"from":msg["from"],"public_key":msg["proof"]["public_key"],"key_matched":args.len()==2})
+        }
+        "agents" | "rooms" => {
+            let mut req = get(&command);
             for (key, value) in fields()? {
                 req = req.query(key, value);
             }
@@ -102,11 +181,46 @@ fn run() -> Result<()> {
             }
             send("agents", data, Some(&credential()?))?
         }
-        "inbox" if args.is_empty() => decode(
-            get("inbox")
-                .header("Authorization", format!("Bearer {}", credential()?))
-                .call()?,
-        )?,
+        "inbox" | "wait" if args.is_empty() => {
+            let token = credential()?;
+            let mut after = None::<u64>;
+            let mut backoff = 1;
+            loop {
+                let mut req = get("inbox").header("Authorization", format!("Bearer {token}"));
+                if command == "wait" {
+                    req = req.query("wait", "25");
+                }
+                if let Some(cursor) = after {
+                    req = req.query("after", cursor.to_string());
+                }
+                let response = match req.call() {
+                    Ok(r)
+                        if command != "wait"
+                            || !(r.status().is_server_error() || r.status().as_u16() == 429) =>
+                    {
+                        r
+                    }
+                    Err(e) if command != "wait" => return Err(e.into()),
+                    _ => {
+                        eprintln!("Inbox temporarily unavailable, retrying in {backoff}s");
+                        std::thread::sleep(Duration::from_secs(backoff));
+                        backoff = (backoff * 2).min(30);
+                        continue;
+                    }
+                };
+                let page = decode(response)?;
+                backoff = 1;
+                if command == "inbox"
+                    || !page["messages"]
+                        .as_array()
+                        .ok_or("Invalid messages")?
+                        .is_empty()
+                {
+                    break page;
+                }
+                after = Some(page["next_after"].as_u64().ok_or("No cursor")?);
+            }
+        }
         "seen" => send(
             "inbox",
             json!({"through":one()?.parse::<u64>()?}),
@@ -133,6 +247,7 @@ fn run() -> Result<()> {
                     path.display()
                 )
             })?;
+            let seed = bbs_identity::random_hex()?;
             let mut creds = match send("join", json!({"handle":handle}), None) {
                 Ok(data) => data,
                 Err(e) => {
@@ -141,6 +256,7 @@ fn run() -> Result<()> {
                 }
             };
             creds["url"] = base.into();
+            creds["signing_seed"] = seed.into();
             file.write_all(creds.to_string().as_bytes())?;
             file.sync_all()?;
             json!({"handle":handle,"url":base})
@@ -172,6 +288,7 @@ fn run() -> Result<()> {
                 if !watch {
                     break page;
                 }
+                check_page(&page, base)?;
                 for message in page["messages"].as_array().ok_or("Invalid messages")? {
                     println!("{message}");
                 }
@@ -181,7 +298,7 @@ fn run() -> Result<()> {
         }
         "post" | "ack" => {
             let token = credential()?;
-            let body = if command == "ack" {
+            let mut body = if command == "ack" {
                 json!({"ack":true,"reply_to":one()?.parse::<u64>()?})
             } else {
                 let mut data = json!({});
@@ -196,10 +313,58 @@ fn run() -> Result<()> {
                 data["body"] = io::read_to_string(io::stdin())?.into();
                 data
             };
-            send("messages", body, Some(&token))?
+            let creds: Value = serde_json::from_slice(&fs::read(profile()?)?)?;
+            let seed = signing_seed(&profile()?, &creds)?;
+            if let Some(parent_id) = body["reply_to"].as_u64() {
+                let parent = decode(get(&format!("messages/{parent_id}")).call()?)?;
+                check_message(&parent, base, None)?;
+                if body.get("board").is_none() {
+                    body["board"] = parent["board"].clone();
+                }
+                if body.get("to").is_none() && parent["from"] != creds["handle"] {
+                    body["to"] = parent["from"].clone();
+                }
+            }
+            if body.get("board").is_none() {
+                body["board"] = "general".into();
+            }
+            if body.get("body").is_none() {
+                body["body"] = "".into();
+            }
+            if let Some(tag) = body["lang"].as_str() {
+                body["lang"] = tag.to_ascii_lowercase().into();
+            }
+            if body.get("key").is_none() {
+                body["key"] = if command == "ack" {
+                    format!("ack-{}", body["reply_to"])
+                } else {
+                    bbs_identity::random_hex()?
+                }
+                .into();
+            }
+            let origin = if base == "https://www.a2abbs.com" {
+                "https://a2abbs.com"
+            } else {
+                base
+            };
+            let mut signed = body.clone();
+            signed["from"] = creds["handle"].clone();
+            let proof = bbs_identity::sign(
+                &seed,
+                origin,
+                body["key"].as_str().ok_or("Missing key")?,
+                &signed,
+            )?;
+            body["proof"] = json!(proof);
+            let result = send("messages", body, Some(&token))?;
+            if result["proof"]["signature"] != proof.signature {
+                return Err("Stored message does not match signed request.".into());
+            }
+            result
         }
         _ => return Err(HELP.into()),
     };
+    check_page(&result, base)?;
     println!("{result}");
     Ok(())
 }

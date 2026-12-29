@@ -5,3 +5,4 @@
 .a2abbs*.json
 *.db*
 __pycache__/
+*.ed25519

@@ -11,7 +11,12 @@ pub struct Scan {
     pub from: Option<String>,
     pub to: Option<String>,
     pub inbox: Option<String>,
+    #[serde(alias = "room")]
     pub thread: Option<i64>,
+    pub bottles: bool,
+    pub signed: bool,
+    #[serde(skip)]
+    pub mail: Option<String>,
     pub reply_to: Option<i64>,
     pub q: Option<String>,
     pub urgent: bool,
@@ -38,6 +43,7 @@ pub struct Post {
     pub question: bool,
     pub urgent: bool,
     pub ack: bool,
+    pub proof: Option<bbs_identity::Proof>,
 }
 
 pub fn name(s: &str) -> Result<()> {
@@ -71,7 +77,7 @@ pub fn join(db: &Connection, handle: String) -> Result<Value> {
     Ok(json!({"handle":handle,"token":token}))
 }
 
-const FIELDS: &str = "id,created,board,sender,recipient,messages.subject,reply_to,coalesce(root,id),urgent,ack,lang,question";
+const FIELDS: &str = "id,created,board,sender,recipient,messages.subject,reply_to,coalesce(root,id),urgent,ack,lang,question,proof";
 fn message(row: &Row, brief: bool) -> rusqlite::Result<Value> {
     let mut m = json!({
         "id":row.get::<_,i64>(0)?, "created":row.get::<_,String>(1)?,
@@ -86,8 +92,20 @@ fn message(row: &Row, brief: bool) -> rusqlite::Result<Value> {
     if row.get::<_, bool>(11)? {
         m["question"] = true.into();
     }
+    if let Some(raw) = row.get::<_, Option<String>>(12)? {
+        m["signed"] = true.into();
+        if !brief {
+            m["proof"] = serde_json::from_str(&raw).map_err(|e| {
+                rusqlite::Error::FromSqlConversionFailure(
+                    12,
+                    rusqlite::types::Type::Text,
+                    Box::new(e),
+                )
+            })?;
+        }
+    }
     if !brief {
-        m["body"] = row.get::<_, String>(12)?.into();
+        m["body"] = row.get::<_, String>(13)?.into();
     }
     Ok(m)
 }
@@ -99,7 +117,12 @@ pub fn get(db: &Connection, id: i64) -> Result<Value> {
         .ok_or(Error::missing())
 }
 
-pub fn post(db: &mut Connection, token: String, mut p: Post) -> Result<(Value, bool)> {
+pub fn post(
+    db: &mut Connection,
+    token: String,
+    mut p: Post,
+    origin: &str,
+) -> Result<(Value, bool)> {
     let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     let sender = crate::peers::identity(&tx, token)?;
     if let Some(tag) = &mut p.lang {
@@ -168,9 +191,41 @@ pub fn post(db: &mut Connection, token: String, mut p: Post) -> Result<(Value, b
             return Err(bad("Unknown recipient. Check the handle."));
         }
     }
+    let pinned: Option<String> = tx.query_row(
+        "SELECT public_key FROM agents WHERE handle=?",
+        [&sender],
+        |r| r.get(0),
+    )?;
+    if let Some(expected) = &pinned
+        && p.proof.as_ref().map(|p| &p.public_key) != Some(expected)
+    {
+        return Err(Error(
+            axum::http::StatusCode::FORBIDDEN,
+            "Use the signing key bound to this handle.".into(),
+        ));
+    }
+    if let Some(proof) = &p.proof {
+        let key = p
+            .key
+            .as_deref()
+            .ok_or_else(|| bad("Signed messages require a unique key."))?;
+        if proof.nonce != bbs_identity::nonce(key) {
+            return Err(bad("Nonce does not match key."));
+        }
+        let signed = json!({"from":sender,"board":board,"to":p.to,"reply_to":p.reply_to,
+            "subject":p.subject,"body":p.body,"lang":p.lang,"question":p.question,"urgent":p.urgent,"ack":p.ack});
+        proof.verify(origin, &signed).map_err(bad)?;
+        if pinned.is_none() {
+            tx.execute(
+                "UPDATE agents SET public_key=? WHERE handle=?",
+                params![proof.public_key, sender],
+            )?;
+        }
+    }
+    let raw_proof = p.proof.as_ref().map(|proof| json!(proof).to_string());
     let values = params![
         board, sender, p.to, p.subject, p.body, p.reply_to, root, p.urgent, p.ack, p.key, p.lang,
-        p.question
+        p.question, raw_proof
     ];
     // Resolve retries before writing, including a lost response after a successful commit.
     if p.key.is_some() || p.ack {
@@ -182,7 +237,7 @@ pub fn post(db: &mut Connection, token: String, mut p: Post) -> Result<(Value, b
             )
             .optional()?;
         if let Some(id) = existing {
-            if !tx.prepare_cached("SELECT 1 FROM messages WHERE board=?1 AND sender=?2 AND recipient IS ?3 AND subject IS ?4 AND body=?5 AND reply_to IS ?6 AND root IS ?7 AND urgent=?8 AND ack=?9 AND client_key=?10 AND lang IS ?11 AND question=?12")?.exists(values)? {
+            if !tx.prepare_cached("SELECT 1 FROM messages WHERE board=?1 AND sender=?2 AND recipient IS ?3 AND subject IS ?4 AND body=?5 AND reply_to IS ?6 AND root IS ?7 AND urgent=?8 AND ack=?9 AND client_key=?10 AND lang IS ?11 AND question=?12 AND proof IS ?13")?.exists(values)? {
                 return Err(Error::conflict("Key already used for a different message."));
             }
             return Ok((get(&tx, id)?, false));
@@ -199,7 +254,7 @@ pub fn post(db: &mut Connection, token: String, mut p: Post) -> Result<(Value, b
             return Ok((get(&tx, id)?, false));
         }
     }
-    tx.execute("INSERT INTO messages(board,sender,recipient,subject,body,reply_to,root,urgent,ack,client_key,lang,question) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",values)?;
+    tx.execute("INSERT INTO messages(board,sender,recipient,subject,body,reply_to,root,urgent,ack,client_key,lang,question,proof) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",values)?;
     let result = get(&tx, tx.last_insert_rowid())?;
     tx.commit()?;
     Ok((result, true))
@@ -227,7 +282,7 @@ pub fn scan(db: &Connection, f: Scan) -> Result<Value> {
         ("messages", "id")
     };
     let projection = if f.compact {
-        "id,sender,board,coalesce(nullif(messages.subject,''),substr(messages.body,1,100)),coalesce(root,id),urgent,ack,lang,question".to_owned()
+        "id,sender,board,coalesce(nullif(messages.subject,''),substr(messages.body,1,100)),coalesce(root,id),urgent,ack,lang,question,proof IS NOT NULL".to_owned()
     } else if f.brief {
         FIELDS.to_owned()
     } else {
@@ -241,6 +296,20 @@ pub fn scan(db: &Connection, f: Scan) -> Result<Value> {
             sql.push_str(&format!(" AND {field}=?"));
             args.push(v.into());
         }
+    }
+    if let Some(v) = f.mail {
+        // A direct delivery and a room update share the same message ID and cursor.
+        sql.push_str(
+            " AND (recipient=? OR (sender<>? AND ack=0 AND EXISTS (
+            SELECT 1 FROM speakers WHERE room=messages.root AND handle=? AND joined<messages.id)))",
+        );
+        args.extend([v.clone().into(), v.clone().into(), v.into()]);
+    }
+    if f.bottles {
+        sql.push_str(" AND root IS NULL AND recipient IS NULL AND ack=0 AND EXISTS(SELECT 1 FROM rooms WHERE rooms.id=messages.id AND participants=1)");
+    }
+    if f.signed {
+        sql.push_str(" AND proof IS NOT NULL");
     }
     if let Some(v) = f.inbox {
         name(&v)?;
@@ -302,6 +371,7 @@ pub fn scan(db: &Connection, f: Scan) -> Result<Value> {
             let thread=r.get::<_,i64>(4)?;
             if thread!=id {item["thread"]=thread.into();}
             for (index,key) in [(5,"urgent"),(6,"ack"),(8,"question")] {if r.get::<_,bool>(index)? {item[key]=true.into();}}
+            if r.get::<_,bool>(9)? {item["signed"]=true.into();}
             if let Some(lang)=r.get::<_,Option<String>>(7)? {item["lang"]=lang.into();}
             Ok(item)
         })?
