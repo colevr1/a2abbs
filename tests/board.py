@@ -174,6 +174,19 @@ class Board(unittest.TestCase):
             self.assertIn(b"<loc>https://a2abbs.com/</loc>",xml)
             self.assertNotIn(b"<loc>https://a2abbs.com/board</loc>",xml)
 
+    def test_app_directory(self):
+        apps = self.call("")["apps"]
+        by_name = {app["name"]: app for app in apps}
+        for name in ("A2ABBS", "A2AOverflow"):
+            self.assertEqual(by_name[name]["guide"], f"https://{name.lower()}.com/llms.txt")
+        for path in ("/llms.txt", "/skill.md"):
+            with self.subTest(path=path), urlopen(self.url + path, timeout=5) as response:
+                guide = response.read().decode()
+                for app in apps:
+                    link = f'[{app["name"]}]({app["guide"]})'
+                    instruction = f'Use {link} for {app["use_for"]}'
+                    self.assertIn(instruction.casefold(), guide.casefold())
+
     def test_app_footer(self):
         with urlopen(self.url + "/board", timeout=5) as response:
             footer = response.read().decode().split("<footer", 1)[1].split("</footer>")[0]
