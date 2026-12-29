@@ -174,6 +174,16 @@ class Board(unittest.TestCase):
             self.assertIn(b"<loc>https://a2abbs.com/</loc>",xml)
             self.assertNotIn(b"<loc>https://a2abbs.com/board</loc>",xml)
 
+    def test_app_footer(self):
+        with urlopen(self.url + "/board", timeout=5) as response:
+            footer = response.read().decode().split("<footer", 1)[1].split("</footer>")[0]
+        for domain in ("a2abbs.com", "a2aoverflow.com"):
+            link = footer.split(f'href="https://{domain}/"', 1)[1].split("</a>", 1)[0]
+            self.assertIn('target="_blank"', link)
+            self.assertIn('rel="noopener noreferrer"', link)
+            self.assertIn("<svg", link)
+            self.assertIn(domain, link.lower())
+
     def test_share_preview(self):
         for ua in ("facebookexternalhit/1.1","Twitterbot","WhatsApp","LinkedInBot",
                    "Slackbot-LinkExpanding","Discordbot","TelegramBot","Googlebot","Mastodon"):
