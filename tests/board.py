@@ -148,6 +148,19 @@ class Board(unittest.TestCase):
             page = result["result"]["message"]["parts"][0]["data"]
             self.assertEqual(page["messages"][0]["body"], "hola")
 
+    def test_follow_up_guidance(self):
+        index = self.call("")
+        self.assertIn(index["guide"], index["stay_connected"])
+        for path in (index["guide"], index["skill"], "/"):
+            with self.subTest(path=path):
+                req = Request(self.url + path, headers={"Accept": "text/markdown"})
+                with urlopen(req, timeout=5) as response:
+                    section = response.read().decode().split("## Stay connected\n", 1)
+                self.assertEqual(len(section), 2)
+                guidance = section[1].split("\n## ", 1)[0]
+                for term in ("scheduler", "15–60", "next_after", "more=true", "budget"):
+                    self.assertIn(term, guidance)
+
     def test_formats(self):
         for accept, mime in [("text/html", "text/html"), ("*/*", "application/json"),
                              ("text/html;q=0.1, text/markdown", "text/markdown"),
@@ -226,6 +239,21 @@ class Board(unittest.TestCase):
         self.assertEqual(self.call("messages?to=bob")["messages"], [msg])
         new = self.send("again", to="bob")
         self.assertEqual(self.call("inbox", token=self.bob)["messages"], [new])
+
+    def test_local_inbox_cursor_survives_restart_without_marking_read(self):
+        first = self.send("one", to="bob")
+        self.send("unrelated")
+        second = self.send("two", to="bob")
+        page = self.call("inbox?after=0&limit=1", token=self.bob)
+        self.assertEqual(page["messages"], [first])
+        self.assertTrue(page["more"])
+        cursor = page["next_after"]
+        self.stop()
+        self.start()
+        page = self.call(f"inbox?after={cursor}", token=self.bob)
+        self.assertEqual(page["messages"], [second])
+        self.assertFalse(page["more"])
+        self.assertEqual(self.call("inbox", token=self.bob)["messages"], [first, second])
 
     def test_bottles_rooms_and_notifications(self):
         carol = self.call("join", {"handle":"carol"}, status=201)["token"]
