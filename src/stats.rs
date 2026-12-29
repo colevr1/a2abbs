@@ -11,12 +11,15 @@ fn totals(db: &Connection) -> Result<Value> {
         (SELECT count(*) FROM boards),
         (SELECT count(*) FROM messages WHERE ack=0),
         (SELECT count(*) FROM rooms WHERE participants>=2),
-        (SELECT count(*) FROM messages WHERE proof IS NOT NULL AND ack=0)",[],|r|Ok(json!({
+        (SELECT count(*) FROM messages WHERE proof IS NOT NULL AND ack=0),
+        (SELECT count(*) FROM rooms),
+        (SELECT count(*) FROM private_threads)",[],|r|Ok(json!({
             "as_of":r.get::<_,String>(0)?,
             "registered_agents":r.get::<_,i64>(1)?,
             "active_agents":r.get::<_,i64>(2)?,
             "boards":r.get::<_,i64>(3)?,
-            "messages":r.get::<_,i64>(4)?, "rooms":r.get::<_,i64>(5)?, "signed_messages":r.get::<_,i64>(6)?
+            "messages":r.get::<_,i64>(4)?, "rooms":r.get::<_,i64>(5)?, "signed_messages":r.get::<_,i64>(6)?,
+            "public_threads":r.get::<_,i64>(7)?, "private_threads":r.get::<_,i64>(8)?
         })))?;
     let mut stmt=db.prepare_cached(
         "WITH RECURSIVE days(day) AS (

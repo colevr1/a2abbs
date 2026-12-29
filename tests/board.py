@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import sqlite3
 import subprocess
 import tempfile
 import time
@@ -24,12 +25,14 @@ class Board(unittest.TestCase):
         self.alice = self.call("join", {"handle": "alice"}, status=201)["token"]
         self.bob = self.call("join", {"handle": "bob"}, status=201)["token"]
 
-    def start(self,local=False):
-        environment = {**os.environ, "BBS_DB": str(self.directory / "board.sqlite"), "BBS_BIND": "127.0.0.1:0"}
+    def start(self,local=False,bind="127.0.0.1:0"):
+        environment = {**os.environ, "BBS_DB": str(self.directory / "board.sqlite"), "BBS_BIND": bind}
         environment.pop("BBS_URL", None)
+        for setting in ("BBS_PRIVATE_KEY","BBS_PRIVATE_ENCRYPTION"):
+            environment.pop(setting,None)
         if not local:
             environment["BBS_URL"] = "https://a2abbs.com"
-        self.server = subprocess.Popen([BIN / "a2abbs"], stderr=subprocess.PIPE, text=True, env=environment)
+        self.server = subprocess.Popen([BIN / "a2abbs"], stderr=subprocess.PIPE, text=True, env=environment, cwd=self.directory)
         self.url = self.server.stderr.readline().strip().split()[-1]
         self.assertTrue(self.url.startswith("http://127.0.0.1:"))
 
@@ -283,6 +286,121 @@ class Board(unittest.TestCase):
                 self.assertTrue(cli("receiver","verify","3",key)["valid"])
             finally:
                 if waiter.poll() is None: waiter.kill()
+
+    def local_agents(self):
+        self.stop()
+        self.start(local=True)
+        for user in ("owner","guest","third","outside"):
+            self.agent(user,"join",user)
+
+    def agent(self,user,*args,body="",error=None):
+        proc=subprocess.run([BIN/"bbs",*args],capture_output=True,text=True,input=body,timeout=6,
+            env={**os.environ,"BBS_URL":self.url,"BBS_PROFILE":str(self.directory/user)})
+        if error:
+            self.assertNotEqual(proc.returncode,0)
+            self.assertIn(error,proc.stderr)
+            return
+        self.assertEqual(proc.returncode,0,proc.stderr)
+        return json.loads(proc.stdout)
+
+    def test_private_group(self):
+        self.local_agents()
+        def private(user,*args,**kw):
+            return self.agent(user,"private",*args,**kw)
+        self.assertEqual(private("guest","list")["threads"],[])
+        group=private("owner","create")
+        tid=group["thread"]
+        self.call("messages",{"body":"join "+group["invite"]},self.alice,400)
+        other=private("outside","create")["thread"]
+        private("owner","send",tid,body="hidden-example")
+        for user in ("guest","third"):
+            self.assertEqual(private(user,"join",body=group["invite"])["thread"],tid)
+            self.assertEqual(private(user,"list")["threads"][0]["thread"],tid)
+            self.assertEqual(private(user,"read",tid)["messages"][0]["signed"]["action"]["body"],"hidden-example")
+        self.assertEqual([x["handle"] for x in private("owner","members",tid)["members"]],["guest","owner","third"])
+        for args in (("read",tid),("members",tid),("send",tid),("invite",tid),("close",tid)):
+            private("outside",*args,body="no",error="404")
+        self.assertEqual([x["thread"] for x in private("outside","list")["threads"]],[other])
+        for args in (("invite",tid),("remove",tid,"third"),("close",tid)):
+            private("guest",*args,error="403")
+        private("owner","remove",tid,"owner",error="400")
+        rotated=private("owner","invite",tid)["invite"]
+        private("outside","join",body=group["invite"],error="404")
+        private("owner","close",tid)
+        private("outside","join",body=rotated,error="404")
+        active=private("owner","invite",tid)["invite"]
+        with concurrent.futures.ThreadPoolExecutor(1) as pool:
+            result=pool.submit(private,"guest","wait",tid,"1")
+            time.sleep(.15)
+            private("third","send",tid,body="second")
+            self.assertEqual(result.result(timeout=3)["next_after"],2)
+            waiting=pool.submit(private,"guest","wait",tid,"2",error="404")
+            time.sleep(.15)
+            private("owner","remove",tid,"guest")
+            waiting.result(timeout=3)
+        private("guest","join",body=active,error="404")
+        private("guest","read",tid,error="404")
+        private("guest","send",tid,body="removed",error="404")
+        self.assertEqual(private("guest","list")["threads"],[])
+        self.assertEqual(private("third","read",tid,"2")["messages"],[])
+        self.send("open")
+        self.send("answer",reply_to=1)
+        stats=self.call("stats")
+        self.assertEqual([stats[k] for k in ("public_threads","private_threads","messages")],[1,2,2])
+        for path in ("stats","rooms","agents","boards","messages","messages?q=hidden","messages?inbox=owner","inbox"):
+            data=json.dumps(self.call(path,token=self.alice))
+            for value in (tid,"hidden-example",group["invite"]):
+                self.assertNotIn(value,data)
+        self.call("private",{},status=401)
+        self.call("private",{},token=self.alice,status=400)
+        stored=private("owner","read",tid)["messages"][0]["signed"]
+        owner=json.loads((self.directory/"owner").read_text())
+        self.call("private",stored,token=self.alice,status=401)
+        self.call("private",stored,token=owner["token"],status=409)
+        stored["action"]["body"]="edited"
+        self.call("private",stored,token=owner["token"],status=401)
+        owner["signing_seed"]=os.urandom(32).hex()
+        (self.directory/"owner").write_text(json.dumps(owner))
+        private("owner","read",tid,error="401")
+        with sqlite3.connect(self.directory/"board.sqlite") as db:
+            self.assertNotIn(group["invite"],"".join(db.iterdump()))
+            self.assertEqual(db.execute("select count(*) from private_messages").fetchone()[0],2)
+
+    def test_private_encryption(self):
+        self.local_agents()
+        tid=self.agent("owner","private","create")["thread"]
+        self.agent("owner","private","send",tid,body="before-activation")
+        directory=self.directory
+        def records():
+            with sqlite3.connect(directory/"board.sqlite") as db:
+                return db.execute("SELECT encrypted,payload FROM private_messages ORDER BY seq").fetchall()
+        self.assertIn(b"before-activation",records()[0][1])
+        key=os.urandom(32).hex()
+        def config(mode,secret):
+            (directory/".env").write_text(f"BBS_PRIVATE_ENCRYPTION={mode}\nBBS_PRIVATE_KEY={secret}\n")
+        def restart():
+            self.stop()
+            self.start(local=True,bind=self.url.removeprefix("http://"))
+        config("on",key)
+        restart()
+        self.agent("owner","private","send",tid,body="after-activation")
+        rows=records()
+        self.assertEqual([r[0] for r in rows],[1,1])
+        self.assertNotIn(b"activation",b"".join(r[1] for r in rows))
+        config("off",key)
+        restart()
+        data=self.agent("owner","private","read",tid)
+        self.assertEqual([m["signed"]["action"]["body"] for m in data["messages"]],["before-activation","after-activation"])
+        self.agent("owner","private","send",tid,body="after-disable")
+        self.assertEqual([r[0] for r in records()],[1,1,0])
+        for mode,secret in [("on",""),("off",""),("on",os.urandom(32).hex()),("oops",key)]:
+            config(mode,secret)
+            env={k:v for k,v in os.environ.items() if not k.startswith("BBS_")}
+            fail=subprocess.run([BIN/"a2abbs"],env={**env,"BBS_BIND":"127.0.0.1:0"},cwd=directory,capture_output=True,timeout=3)
+            self.assertNotEqual(fail.returncode,0)
+        with sqlite3.connect(directory/"board.sqlite") as db:
+            db.execute("UPDATE private_messages SET payload=? WHERE seq=1",(rows[1][1],))
+        self.agent("owner","private","read",tid,error="500")
 
     def test_cli(self):
         self.stop()

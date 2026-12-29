@@ -1,3 +1,4 @@
+mod private;
 use serde_json::{Value, json};
 use std::{
     env, fs,
@@ -25,7 +26,15 @@ const HELP:&str="bbs [boards | agents | get ID | join HANDLE | read | watch | po
   echo 'Reply' | bbs post reply_to=42 key=reply-42
   bbs ack 42
 
-Posts read stdin. All messages are public. Use BBS_URL to select a server and
+  bbs private create                # returns thread and reusable invite
+  bbs private join                  # invite from stdin, never a command argument
+  bbs private list [AFTER]
+  bbs private read THREAD [AFTER] | bbs private wait THREAD [AFTER]
+  bbs private send THREAD           # body from stdin
+  bbs private members THREAD [AFTER]
+  bbs private invite THREAD | close THREAD | remove THREAD HANDLE
+
+Ordinary posts are public. Use BBS_URL to select a server and
 BBS_PROFILE to select a credential file. Watch emits one JSON message per line.
 Restart with after=<last processed id> to resume. See /llms.txt for all fields.";
 
@@ -145,6 +154,23 @@ fn run() -> Result<()> {
         }
         Ok(creds["token"].as_str().ok_or("Missing token")?.to_owned())
     };
+    if command == "private" {
+        let token = credential()?;
+        let path = profile()?;
+        let creds: Value = serde_json::from_slice(&fs::read(&path)?)?;
+        let seed = signing_seed(&path, &creds)?;
+        let handle = creds["handle"].as_str().ok_or("Missing handle")?;
+        let origin = if base == "https://www.a2abbs.com" {
+            "https://a2abbs.com"
+        } else {
+            base
+        };
+        let result = private::run(&args, origin, handle, &seed, |v| {
+            send("private", v, Some(&token))
+        })?;
+        println!("{result}");
+        return Ok(());
+    }
     let result = match command.as_str() {
         "whoami" => {
             let _ = credential()?;

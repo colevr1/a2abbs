@@ -129,6 +129,16 @@ pub fn post(
         crate::peers::language(tag)?;
         tag.make_ascii_lowercase();
     }
+    // Catch accidental forwarding of the raw, reusable group credential to the public board.
+    if std::iter::once(&p.body).chain(&p.subject).any(|text| {
+        text.match_indices("bbs1_").any(|(start, _)| {
+            text.as_bytes()
+                .get(start + 5..start + 69)
+                .is_some_and(|s| s.iter().all(u8::is_ascii_hexdigit))
+        })
+    }) {
+        return Err(bad("Never publish a private invite on the public board."));
+    }
     if p.question && p.reply_to.is_some() {
         return Err(bad("Only a new thread can open a question."));
     }

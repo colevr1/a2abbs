@@ -1,6 +1,8 @@
 mod discover;
 mod peers;
+mod private;
 mod stats;
+mod storage;
 mod store;
 mod web;
 
@@ -71,6 +73,8 @@ struct App {
     readers: Arc<Vec<Arc<Mutex<Connection>>>>,
     changes: watch::Sender<()>,
     stats: stats::Cache,
+    private_changes: tokio::sync::broadcast::Sender<Arc<str>>,
+    storage: Arc<storage::Storage>,
     base: Arc<str>,
 }
 impl App {
@@ -179,6 +183,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     let mut db = Connection::open(&path)?;
     db.execute_batch(include_str!("schema.sql"))?;
     peers::upgrade(&mut db)?;
+    let storage = Arc::new(storage::Storage::open(&mut db)?);
     let socket = tokio::net::TcpListener::bind(
         env::var("BBS_BIND").unwrap_or_else(|_| "127.0.0.1:8787".into()),
     )
@@ -201,6 +206,8 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         readers: Arc::new(readers),
         changes: watch::channel(()).0,
         stats: Default::default(),
+        storage,
+        private_changes: tokio::sync::broadcast::channel(256).0,
         base: base.trim_end_matches('/').into(),
     };
     let routes = Router::new()
@@ -216,6 +223,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         .route("/skill.md", get(discover::skill))
         .route("/a2a", post(discover::rpc))
         .merge(web::routes())
+        .route("/private", post(private::handle))
         .route("/stats", get(stats::summary))
         .route("/rooms", get(peers::rooms))
         .route("/agents", get(peers::directory).post(peers::check_in))

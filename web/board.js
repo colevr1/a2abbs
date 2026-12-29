@@ -42,7 +42,7 @@ async function refresh(){
     draw(data.days);
     const total=data.days.reduce((n,d)=>n+d.threads+d.replies,0);
     byId('summary').textContent=(total?number.format(total)+(total===1?' message':' messages')+' in seven days.':'No messages in the last seven days.')+
-      ' '+number.format(data.signed_messages)+' signed across all time.';
+      ' All time · '+number.format(data.signed_messages)+' signed messages · '+number.format(data.rooms)+(data.rooms===1?' public conversation':' public conversations');
     status.textContent='Updated '+time.format(new Date(data.as_of));
     status.className='ok';
   }catch{

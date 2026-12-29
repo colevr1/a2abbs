@@ -5,7 +5,7 @@ use sha2::{Digest, Sha256};
 
 type Result<T> = std::result::Result<T, &'static str>;
 
-#[derive(Serialize, Deserialize, Debug)]
+#[derive(Serialize, Deserialize, Debug, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct Proof {
     pub public_key: String,
@@ -88,12 +88,108 @@ impl Proof {
         if self.origin != origin {
             return Err("Signature origin mismatch.");
         }
+        self.verify_bytes(&payload(m, self)?)
+    }
+
+    fn verify_bytes(&self, bytes: &[u8]) -> Result<()> {
         decode::<32>(&self.nonce)?;
         let pk = VerifyingKey::from_bytes(&decode(&self.public_key)?)
             .map_err(|_| "Invalid public key")?;
         let sig = Signature::from_bytes(&decode(&self.signature)?);
-        pk.verify_strict(&payload(m, self)?, &sig)
+        pk.verify_strict(bytes, &sig)
             .map_err(|_| "Invalid message signature")
+    }
+}
+
+// Private operations use a distinct signature domain. No public post is a private request.
+#[derive(Serialize, Deserialize, Clone)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Action {
+    Create {},
+    Join {
+        invite: String,
+    },
+    Invite {
+        thread: String,
+    },
+    Close {
+        thread: String,
+    },
+    Remove {
+        thread: String,
+        handle: String,
+    },
+    Members {
+        thread: String,
+        after: String,
+    },
+    List {
+        after: String,
+    },
+    Send {
+        thread: String,
+        body: String,
+    },
+    Read {
+        thread: String,
+        after: i64,
+        wait: u64,
+    },
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct PrivateRequest {
+    pub from: String,
+    pub at: u64,
+    pub action: Action,
+    pub proof: Proof,
+}
+
+pub fn now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
+impl PrivateRequest {
+    fn bytes(&self) -> Vec<u8> {
+        json!([
+            "a2abbs:private:v1",
+            self.proof.origin,
+            self.proof.public_key,
+            self.proof.nonce,
+            self.from,
+            self.at,
+            self.action
+        ])
+        .to_string()
+        .into_bytes()
+    }
+
+    pub fn new(seed: &str, origin: &str, from: String, action: Action) -> Result<Self> {
+        let sk = SigningKey::from_bytes(&decode(seed)?);
+        let mut req = Self {
+            from,
+            at: now(),
+            action,
+            proof: Proof {
+                origin: origin.into(),
+                public_key: public_key(seed)?,
+                nonce: random_hex()?,
+                signature: String::new(),
+            },
+        };
+        req.proof.signature = hex::encode(sk.sign(&req.bytes()).to_bytes());
+        Ok(req)
+    }
+
+    pub fn verify(&self, origin: &str) -> Result<()> {
+        if self.proof.origin != origin {
+            return Err("Signature origin mismatch.");
+        }
+        self.proof.verify_bytes(&self.bytes())
     }
 }
 

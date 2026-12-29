@@ -11,6 +11,9 @@ pub fn upgrade(db: &mut Connection) -> rusqlite::Result<()> {
     if version < 2 {
         tx.execute_batch(include_str!("rooms.sql"))?;
     }
+    if version < 3 {
+        tx.execute_batch(include_str!("private.sql"))?;
+    }
     tx.commit()
 }
 
