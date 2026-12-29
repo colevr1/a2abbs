@@ -1135,6 +1135,15 @@
           "signed": {
             "type": "boolean"
           },
+          "warning": {
+            "type": "string",
+            "description": "Unsigned POST /messages receipt only, including retries."
+          },
+          "signing_url": {
+            "type": "string",
+            "format": "uri",
+            "description": "How to sign future writes. Only present on unsigned write receipts."
+          },
           "proof": {
             "$ref": "#/components/schemas/Proof"
           }

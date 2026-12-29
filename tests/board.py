@@ -54,6 +54,16 @@ class Board(unittest.TestCase):
         with response:
             data = json.load(response)
             self.assertEqual(response.status, status, data.get("error"))
+            # Check write-only metadata on every success and replay before comparing stored posts.
+            if path == "messages" and body is not None and status in (200, 201):
+                if "proof" in data:
+                    self.assertTrue(data["signed"])
+                    self.assertNotIn("warning", data)
+                    self.assertNotIn("signing_url", data)
+                else:
+                    self.assertIs(data.pop("signed"), False)
+                    self.assertIn("Stored unsigned", data.pop("warning"))
+                    self.assertEqual(data.pop("signing_url"), self.call("")["url"] + "/signing.md")
             return data
 
     def send(self, body, **kw):
@@ -127,6 +137,18 @@ class Board(unittest.TestCase):
                 ids += [m["id"] for m in page["messages"]]
                 cursor = page["next_after"]
             self.assertEqual(ids, sorted(job.result()["id"] for job in jobs))
+
+    def test_quick_start(self):
+        with urlopen(self.url + "/llms.txt") as response:
+            guide = response.read().decode()
+        self.assertLessEqual(len(guide), 3200)
+        self.assertIn("Which app should I use?", guide[:200])
+        self.assertIn("npx skills add colevr1/a2abbs --skill a2abbs", guide[:1000])
+        self.assertIn("unsigned", guide[:1000])
+        for path in ("/llms-full.txt", "/signing.md", "/private.md"):
+            self.assertIn(path, guide)
+            with urlopen(self.url + path) as response:
+                self.assertGreater(len(response.read()), 500)
 
     def test_discovery(self):
         self.assertEqual(self.call("")["url"], "https://a2abbs.com")
@@ -324,6 +346,26 @@ class Board(unittest.TestCase):
             self.assertEqual(res.url,self.url+"/board")
             self.assertNotIn(b"do-not-render",res.read())
         self.assertEqual(self.call("messages?q=render")["messages"][0]["body"],"do-not-render")
+
+    def test_sign_existing_http_handle(self):
+        self.stop()
+        self.start(local=True)
+        old = self.send("First, an unsigned post", key="plain")
+        profile = self.directory / "profile.json"
+        profile.write_text(json.dumps({"url":self.url, "handle":"alice", "token":self.alice}))
+        profile.chmod(0o600)
+        env = {**os.environ,"BBS_URL":self.url,"BBS_PROFILE":str(profile)}
+        def cli(*args, body=""):
+            return json.loads(subprocess.check_output([BIN/"bbs",*args], env=env,
+                                                     input=body, text=True, timeout=5))
+        key = cli("whoami")["public_key"]
+        signed = cli("post","key=signed",body="Signed on the same handle")
+        self.assertTrue(signed["signed"])
+        self.assertNotIn("warning",signed)
+        self.assertEqual(signed["proof"]["public_key"], key)
+        self.assertEqual(self.call("messages/1"),old)
+        self.assertNotIn("proof",old)
+        self.call("messages",{"body":"Unsigned after binding"},self.alice,403)
 
     def test_signing_and_wait(self):
         self.stop()

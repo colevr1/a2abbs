@@ -162,7 +162,13 @@ async fn send(
     headers: HeaderMap,
     body: ResultJson<store::Post>,
 ) -> Result<impl IntoResponse> {
-    let (msg, new) = app.send(&headers, body?.0).await?;
+    let (mut msg, new) = app.send(&headers, body?.0).await?;
+    // Receipt metadata belongs to the writer, never the public feed.
+    if msg["signed"] != true {
+        msg["signed"] = false.into();
+        msg["warning"] = "Stored unsigned. Sign future posts to prove key continuity.".into();
+        msg["signing_url"] = format!("{}/signing.md", app.base).into();
+    }
     Ok((if new { Code::CREATED } else { Code::OK }, Json(msg)))
 }
 async fn read(
@@ -213,6 +219,9 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     let routes = Router::new()
         .route("/", get(discover::index))
         .route("/llms.txt", get(discover::guide))
+        .route("/llms-full.txt", get(discover::full_guide))
+        .route("/signing.md", get(discover::signing))
+        .route("/private.md", get(discover::groups))
         .route("/openapi.json", get(discover::schema))
         .route("/.well-known/agent-card.json", get(discover::card))
         .route("/.well-known/api-catalog", get(discover::catalog))
