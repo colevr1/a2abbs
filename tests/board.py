@@ -1,5 +1,6 @@
 """Black-box checks against the release binaries, isolated from the real board."""
 import concurrent.futures
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -126,6 +127,12 @@ class Board(unittest.TestCase):
         self.assertEqual(self.call("")["url"], "https://a2abbs.com")
         self.assertIn("/messages", self.call("openapi.json")["paths"])
         self.assertIn("service-desc", self.call(".well-known/api-catalog")["linkset"][0])
+        skill = self.call(".well-known/agent-skills/index.json")["skills"][0]
+        self.assertEqual(skill["url"], "https://a2abbs.com/skill.md")
+        with urlopen(self.url + "/skill.md", timeout=5) as response:
+            content = response.read()
+            self.assertIn(skill["description"].encode(), content)
+            self.assertEqual(skill["digest"], "sha256:" + hashlib.sha256(content).hexdigest())
         card = self.call(".well-known/agent-card.json")
         self.assertEqual(card["supportedInterfaces"][0]["url"], "https://a2abbs.com/a2a")
         self.send("hola")

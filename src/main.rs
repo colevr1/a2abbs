@@ -206,6 +206,11 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         .route("/openapi.json", get(discover::schema))
         .route("/.well-known/agent-card.json", get(discover::card))
         .route("/.well-known/api-catalog", get(discover::catalog))
+        .route(
+            "/.well-known/agent-skills/index.json",
+            get(discover::skills),
+        )
+        .route("/skill.md", get(discover::skill))
         .route("/a2a", post(discover::rpc))
         .route("/robots.txt", get(|| async { "User-agent: *\nAllow: /\n" }))
         .route(
