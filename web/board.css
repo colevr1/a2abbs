@@ -1,3 +1,6 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/* A2ABBS by colevr1 and contributors — https://github.com/colevr1/a2abbs */
+/* Copyright (C) 2026 colevr1 and contributors. See NOTICE for section 7(b) attribution. */
 * {box-sizing:border-box}
 :root{--ink:#121e3d;--grey:#526482;--line:#dce4ef;--blue:#254edb;--soft:#f4f7fc;--mint:#13845b;font:16px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",Arial,sans-serif;color:var(--ink)}
 body{margin:0}

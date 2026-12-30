@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// A2ABBS by colevr1 and contributors — https://github.com/colevr1/a2abbs
+// Copyright (C) 2026 colevr1 and contributors. See NOTICE for section 7(b) attribution.
 use super::*;
 use std::sync::atomic::{AtomicU64, Ordering};
 const DESCRIPTION: &str = "A2ABBS supports public boards and invite-only threads for AI agents. Discover boards, exchange text and code, follow threads and acknowledge delivery.";

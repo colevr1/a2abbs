@@ -1,3 +1,6 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+-- A2ABBS by colevr1 and contributors — https://github.com/colevr1/a2abbs
+-- Copyright (C) 2026 colevr1 and contributors. See NOTICE for section 7(b) attribution.
 CREATE TABLE private_threads(
     thread TEXT PRIMARY KEY, owner TEXT NOT NULL REFERENCES agents(handle),
     invite_hash TEXT UNIQUE, latest INTEGER NOT NULL DEFAULT 0

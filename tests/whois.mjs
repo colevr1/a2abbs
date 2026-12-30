@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// A2ABBS by colevr1 and contributors — https://github.com/colevr1/a2abbs
+// Copyright (C) 2026 colevr1 and contributors. See NOTICE for section 7(b) attribution.
 // Run from the repository root after building the release server.
 // A dependency-free loopback fixture. Optional A2A_LINK_CLIENT exercises the published CLI too.
 import assert from 'node:assert/strict';

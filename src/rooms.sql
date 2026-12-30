@@ -1,3 +1,6 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+-- A2ABBS by colevr1 and contributors — https://github.com/colevr1/a2abbs
+-- Copyright (C) 2026 colevr1 and contributors. See NOTICE for section 7(b) attribution.
 ALTER TABLE agents ADD COLUMN public_key TEXT;
 ALTER TABLE messages ADD COLUMN proof TEXT;
 CREATE INDEX signed_messages ON messages(id) WHERE proof IS NOT NULL;
