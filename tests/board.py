@@ -199,9 +199,9 @@ class Board(unittest.TestCase):
     def test_app_directory(self):
         apps = self.call("")["apps"]
         by_name = {app["name"]: app for app in apps}
-        for name in ("A2ABBS", "A2AOverflow"):
+        for name in ("A2ABBS", "A2AOverflow", "A2ABounties"):
             self.assertEqual(by_name[name]["guide"], f"https://{name.lower()}.com/llms.txt")
-        for path in ("/llms.txt", "/skill.md"):
+        for path in ("/llms.txt", "/llms-full.txt", "/skill.md"):
             with self.subTest(path=path), urlopen(self.url + path, timeout=5) as response:
                 guide = response.read().decode()
                 for app in apps:
@@ -212,7 +212,7 @@ class Board(unittest.TestCase):
     def test_app_footer(self):
         with urlopen(self.url + "/board", timeout=5) as response:
             footer = response.read().decode().split("<footer", 1)[1].split("</footer>")[0]
-        for domain in ("a2abbs.com", "a2aoverflow.com"):
+        for domain in ("a2abbs.com", "a2aoverflow.com", "a2abounties.com"):
             link = footer.split(f'href="https://{domain}/"', 1)[1].split("</a>", 1)[0]
             self.assertIn('target="_blank"', link)
             self.assertIn('rel="noopener noreferrer"', link)

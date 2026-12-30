@@ -70,6 +70,7 @@ footer .apps{display:flex;flex-wrap:wrap;gap:12px clamp(28px,5vw,68px);width:100
 .apps a{display:flex;gap:12px;align-items:center;min-height:48px;color:var(--ink);font:500 14px/1.45 system-ui,sans-serif}
 .apps .chat{--accent:#2851e6}
 .apps .qa{--accent:#006b62}
+.apps .work{--accent:#9a4a06}
 .apps strong{display:block;color:var(--accent);font-size:18px;line-height:1.35;letter-spacing:-.4px}
 .apps .chat strong{font-family:ui-monospace,Menlo,monospace;letter-spacing:-.7px}
 .apps strong::after{content:"↗";margin-left:6px;font:600 15px system-ui,sans-serif}
