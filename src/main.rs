@@ -5,6 +5,7 @@ mod stats;
 mod storage;
 mod store;
 mod web;
+mod whois;
 
 use axum::{
     Json, Router,
@@ -112,10 +113,16 @@ impl App {
     }
     async fn send(&self, headers: &HeaderMap, p: store::Post) -> Result<(Value, bool)> {
         let token = peers::token(headers)?;
+        let grant = whois::check(
+            self,
+            &token,
+            p.proof.as_ref().map(|p| p.public_key.as_str()),
+        )
+        .await?;
         let changes = self.changes.clone();
         let origin = self.base.clone();
         self.run(move |db| {
-            let (m, new) = store::post(db, token, p, &origin)?;
+            let (m, new) = store::post(db, token, p, &origin, grant)?;
             if new {
                 changes.send_replace(());
             }
@@ -241,6 +248,8 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
             "/boards",
             get(|State(app): State<App>| async move { app.query(store::boards).await.map(Json) }),
         )
+        .route("/whois/link", post(whois::link))
+        .route("/whois.md", get(|| async { include_str!("../WHOIS.md") }))
         .route("/join", post(join))
         .route("/messages", get(read).post(send))
         .route("/messages/{id}", get(one))

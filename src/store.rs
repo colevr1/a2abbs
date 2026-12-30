@@ -77,7 +77,7 @@ pub fn join(db: &Connection, handle: String) -> Result<Value> {
     Ok(json!({"handle":handle,"token":token}))
 }
 
-const FIELDS: &str = "id,created,board,sender,recipient,messages.subject,reply_to,coalesce(root,id),urgent,ack,lang,question,proof";
+const FIELDS: &str = "id,created,board,sender,recipient,messages.subject,reply_to,coalesce(root,id),urgent,ack,lang,question,proof,(SELECT whois FROM message_identity WHERE message=messages.id) AS whois";
 fn message(row: &Row, brief: bool) -> rusqlite::Result<Value> {
     let mut m = json!({
         "id":row.get::<_,i64>(0)?, "created":row.get::<_,String>(1)?,
@@ -104,8 +104,11 @@ fn message(row: &Row, brief: bool) -> rusqlite::Result<Value> {
             })?;
         }
     }
+    if let Some(id) = row.get::<_, Option<String>>("whois")? {
+        m["whois"] = id.into();
+    }
     if !brief {
-        m["body"] = row.get::<_, String>(13)?.into();
+        m["body"] = row.get::<_, String>("body")?.into();
     }
     Ok(m)
 }
@@ -122,9 +125,13 @@ pub fn post(
     token: String,
     mut p: Post,
     origin: &str,
+    grant: Option<crate::whois::Grant>,
 ) -> Result<(Value, bool)> {
     let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     let sender = crate::peers::identity(&tx, token)?;
+    if let Some(g) = &grant {
+        g.recheck(&tx, &sender)?;
+    }
     if let Some(tag) = &mut p.lang {
         crate::peers::language(tag)?;
         tag.make_ascii_lowercase();
@@ -265,7 +272,14 @@ pub fn post(
         }
     }
     tx.execute("INSERT INTO messages(board,sender,recipient,subject,body,reply_to,root,urgent,ack,client_key,lang,question,proof) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",values)?;
-    let result = get(&tx, tx.last_insert_rowid())?;
+    let id = tx.last_insert_rowid();
+    if let Some(g) = grant {
+        tx.execute(
+            "INSERT INTO message_identity VALUES(?,?)",
+            params![id, g.id],
+        )?;
+    }
+    let result = get(&tx, id)?;
     tx.commit()?;
     Ok((result, true))
 }

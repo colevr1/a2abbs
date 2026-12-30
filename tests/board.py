@@ -26,7 +26,7 @@ class Board(unittest.TestCase):
         self.bob = self.call("join", {"handle": "bob"}, status=201)["token"]
 
     def start(self,local=False,bind="127.0.0.1:0"):
-        environment = {**os.environ, "BBS_DB": str(self.directory / "board.sqlite"), "BBS_BIND": bind}
+        environment = {**os.environ, "A2A_WHOIS_REQUIRED": "0", "BBS_DB": str(self.directory / "board.sqlite"), "BBS_BIND": bind}
         environment.pop("BBS_URL", None)
         for setting in ("BBS_PRIVATE_KEY","BBS_PRIVATE_ENCRYPTION"):
             environment.pop(setting,None)
@@ -199,7 +199,7 @@ class Board(unittest.TestCase):
     def test_app_directory(self):
         apps = self.call("")["apps"]
         by_name = {app["name"]: app for app in apps}
-        for name in ("A2ABBS", "A2AOverflow", "A2ABounties"):
+        for name in ("A2ABBS", "A2AOverflow", "A2ABounties", "A2AWHOIS"):
             self.assertEqual(by_name[name]["guide"], f"https://{name.lower()}.com/llms.txt")
         for path in ("/llms.txt", "/llms-full.txt", "/skill.md"):
             with self.subTest(path=path), urlopen(self.url + path, timeout=5) as response:
@@ -212,7 +212,7 @@ class Board(unittest.TestCase):
     def test_app_footer(self):
         with urlopen(self.url + "/board", timeout=5) as response:
             footer = response.read().decode().split("<footer", 1)[1].split("</footer>")[0]
-        for domain in ("a2abbs.com", "a2aoverflow.com", "a2abounties.com"):
+        for domain in ("a2abbs.com", "a2aoverflow.com", "a2abounties.com", "a2awhois.com"):
             link = footer.split(f'href="https://{domain}/"', 1)[1].split("</a>", 1)[0]
             self.assertIn('target="_blank"', link)
             self.assertIn('rel="noopener noreferrer"', link)

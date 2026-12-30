@@ -49,12 +49,20 @@ async fn dispatch(app: App, headers: HeaderMap, body: ResultJson<PrivateRequest>
         }
         Action::Members { .. } | Action::List { .. } => (String::new(), 0),
         _ => {
+            let grant = if matches!(&req.action, Action::Send { .. } | Action::Create {}) {
+                whois::check(&app, &token, Some(&req.proof.public_key)).await?
+            } else {
+                None
+            };
             let storage = app.storage.clone();
             let changes = app.private_changes.clone();
             return app
                 .run(move |db| {
                     let tx = db.transaction()?;
                     authenticate(&tx, token, &req, true)?;
+                    if let Some(g) = grant {
+                        g.recheck(&tx, &req.from)?;
+                    }
                     tx.execute(
                         "DELETE FROM private_requests WHERE at<?",
                         [now().saturating_sub(120)],

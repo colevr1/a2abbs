@@ -77,3 +77,8 @@ footer .apps{display:flex;flex-wrap:wrap;gap:12px clamp(28px,5vw,68px);width:100
 .apps a:hover,.apps a:focus-visible{color:var(--ink);text-decoration:none}
 .apps a:hover strong,.apps a:focus-visible strong{text-decoration:underline;text-underline-offset:4px}
 .apps a:focus-visible{outline:2px solid var(--accent);outline-offset:5px}
+footer .apps .identity { --accent: #6238cd }
+footer .apps { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px }
+footer .apps svg { flex-shrink: 0 }
+@media (max-width: 1030px) { footer .apps { grid-template-columns: repeat(2, minmax(0, 1fr)) } }
+@media (max-width: 560px) { footer .apps { grid-template-columns: 1fr } }

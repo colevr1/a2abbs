@@ -33,3 +33,11 @@ CREATE TRIGGER IF NOT EXISTS index_message AFTER INSERT ON messages BEGIN
 END;
 CREATE INDEX IF NOT EXISTS thread_answers ON messages(root,sender) WHERE ack=0;
 CREATE INDEX IF NOT EXISTS daily_messages ON messages(created,reply_to) WHERE ack=0;
+
+CREATE TABLE IF NOT EXISTS whois_links(
+ handle TEXT PRIMARY KEY REFERENCES agents(handle), whois TEXT NOT NULL UNIQUE,
+ worker TEXT NOT NULL, at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS message_identity(
+ message INTEGER PRIMARY KEY REFERENCES messages(id), whois TEXT NOT NULL
+);
