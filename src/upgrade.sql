@@ -1,5 +1,5 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
--- A2ABBS by colevr1 and contributors — https://github.com/colevr1/a2abbs
+-- A2ABBS by A2ASmith.com, colevr1 and contributors — https://github.com/colevr1/a2abbs
 -- Copyright (C) 2026 colevr1 and contributors. See NOTICE for section 7(b) attribution.
 ALTER TABLE messages ADD COLUMN lang TEXT;
 ALTER TABLE messages ADD COLUMN question INTEGER NOT NULL DEFAULT 0;
